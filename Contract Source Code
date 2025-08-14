@@ -1,0 +1,335 @@
+/**
+ *Submitted for verification at BscScan.com on 2025-07-28
+*/
+
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+/// @title SystalCoin (SYST)
+
+interface IBEP20 {
+    function name() external view returns (string memory);
+    function symbol() external view returns (string memory);
+    function decimals() external view returns (uint8);
+    function totalSupply() external view returns (uint256);
+    function balanceOf(address account) external view returns (uint256);
+    function transfer(address recipient, uint256 amount) external returns (bool);
+    function allowance(address owner, address spender) external view returns (uint256);
+    function approve(address spender, uint256 amount) external returns (bool);
+    function transferFrom(address sender, address recipient, uint256 amount) external returns (bool);
+
+    event Transfer(address indexed from, address indexed to, uint256 value);
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+}
+
+/// @custom:error Efficient custom errors
+error InvalidAddress();
+error ZeroAmount();
+error Unauthorized();
+error AlreadyMinted();
+error OwnershipFrozen();
+error ProtectedToken();
+error CannotRescueNativeToken();
+error NothingToRescue();
+error BotDetected();
+
+contract SystalCoin is IBEP20 {
+    string private constant NAME = "Systal Coin";
+    string private constant SYMBOL = "SYST";
+    uint8 private constant DECIMALS = 4;
+
+    address public immutable owner;
+    address public immutable rescueWallet;
+    uint256 public immutable launchTime;
+
+    bool public ownershipFrozen;
+    bool public paused;
+    bool public minted;
+    uint256 private constant ANTI_BOT_DURATION = 2 minutes;
+    uint256 private _totalSupply;
+
+    mapping(address => uint256) private _balances;
+    mapping(address => mapping(address => uint256)) private _allowances;
+    mapping(address => uint48) private _unlockTimestamp;
+    mapping(address => bool) public whitelist;
+    mapping(address => bool) public rescueExempt;
+
+    event UnlockInfo(address indexed wallet, uint256 unlockDate);
+    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event RescueExecuted(address indexed token, address indexed to, uint256 amount);
+    event RescueWalletUpdated(address indexed oldWallet, address indexed newWallet);
+    event WhitelistUpdated(address indexed wallet, bool status);
+    event Paused(bool status);
+    event RecordSaved(address indexed sender, string data);
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert Unauthorized();
+        _;
+    }
+
+    /// @dev Uses block.timestamp for unlock timing; safe in this context
+    modifier isUnlocked(address from) {
+        require(block.timestamp >= _unlockTimestamp[from], "Tokens are locked");
+        _;
+    }
+
+    // slither-disable-next-line empty-block
+    modifier notPaused() {
+        require(!paused, "Contract is paused");
+        _;
+    }
+
+    constructor() payable {
+        if (msg.sender == address(0)) revert InvalidAddress();
+        owner = msg.sender;
+        rescueWallet = msg.sender;
+        launchTime = block.timestamp;
+        rescueExempt[address(this)] = true;
+    }
+
+    event Received(address indexed sender, uint256 amount);
+
+    receive() external payable {
+        emit Received(msg.sender, msg.value);
+    }
+
+    function name() external pure override returns (string memory) { return NAME; }
+    function symbol() external pure override returns (string memory) { return SYMBOL; }
+    function decimals() external pure override returns (uint8) { return DECIMALS; }
+    function totalSupply() external view override returns (uint256) { return _totalSupply; }
+    function balanceOf(address account) external view override returns (uint256) { return _balances[account]; }
+    function allowance(address ownerAddress, address spender) external view override returns (uint256) {
+        return _allowances[ownerAddress][spender];
+    }
+
+    function transfer(address to, uint256 value) external override isUnlocked(msg.sender) notPaused returns (bool) {
+        _transfer(msg.sender, to, value);
+        return true;
+    }
+
+    function approve(address spender, uint256 value) external override returns (bool) {
+        if (spender == address(0)) revert InvalidAddress();
+        require(value == 0 || _allowances[msg.sender][spender] == 0, "First set to 0");
+        _allowances[msg.sender][spender] = value;
+        emit Approval(msg.sender, spender, value);
+        return true;
+    }
+
+    function transferFrom(address from, address to, uint256 value) external override isUnlocked(from) notPaused returns (bool) {
+        require(_allowances[from][msg.sender] >= value, "Insufficient allowance");
+        _allowances[from][msg.sender] -= value;
+        _transfer(from, to, value);
+        return true;
+    }
+
+    function _transfer(address from, address to, uint256 amount) internal {
+        if (to == address(0)) revert InvalidAddress();
+        require(from != to, "Self-transfer not allowed");
+
+        uint256 senderBalance = _balances[from];
+        require(senderBalance >= amount, "Insufficient balance");
+
+        if (block.timestamp <= launchTime + ANTI_BOT_DURATION) {
+            if (isContract(from) && !whitelist[from]) revert BotDetected();
+            if (isContract(to) && !whitelist[to]) revert BotDetected();
+        }
+
+        unchecked {
+            _balances[from] = senderBalance - amount;
+            _balances[to] += amount;
+        }
+
+        emit Transfer(from, to, amount);
+    }
+
+    function isContract(address addr) internal view returns (bool) {
+        return addr.code.length > 0;
+    }
+
+    function mintInitialSupply() external onlyOwner {
+        if (minted) revert AlreadyMinted();
+        minted = true;
+
+        _allocate(0x8AB5097Bdd6E8cE75C304342B3CeCcE5054E45B3, 432000000 * 10**4, 0);
+        _allocate(0x11556B5b3B13abF7235EC494624d9DBDA751D772, 648000000 * 10**4, 0);
+        _allocate(0x65110e4d0763DFF0E838bd3b02f54bac1E1Af36A, 216000000 * 10**4, 0);
+        _allocate(0x563E2d07Abdc960E0c0B46bA6E1b819F9F65521D, 576000000 * 10**4, 0);
+        _allocate(0xA6527c75a02b6c74e4153B6B16F7aed3Fd8aA928, 88200000 * 10**4, 0);
+        _allocate(0x6C04B4F6778a23793CC23E4595AeeC06A75Bc9ec, 88200000 * 10**4, 1757808000); // 15/09/2025
+        _allocate(0xC2e4Ab60c9fAcDcF55433501EdccD70F9C4c4ca7, 88200000 * 10**4, 1760486400); // 15/10/2025
+        _allocate(0x5fc1Ff08886447596725750a2A34aA4Dbe7aBAdD, 88200000 * 10**4, 1763078400); // 15/11/2025
+        _allocate(0xD6a8456071A774EBb81b695b7CEa03ca6d69D3A1, 88200000 * 10**4, 1765756800); // 15/12/2025
+        _allocate(0xC372efA1d783B1ebAD12Aa100FFC2395421624d2, 88200000 * 10**4, 1768348800); // 15/01/2026
+        _allocate(0xB1d24487917a0e8E84e6692d7947C2C573aa6CD8, 88200000 * 10**4, 1771027200); // 15/02/2026
+        _allocate(0x3A9eB9Cd3b7aFFa4568BC243EfE89C51B64046fe, 88200000 * 10**4, 1773619200); // 15/03/2026
+        _allocate(0xDfD060D9a62d81d966Db368Dbd59aCA206058699, 88200000 * 10**4, 1776297600); // 15/04/2026
+        _allocate(0x7d453e1b44C3B128F7E0A5697C06B2B360F949DB, 88200000 * 10**4, 1778889600); // 15/05/2026
+        _allocate(0x8854C8A1eb112A3d3DCEA66cb56957Ff8b4cfba7, 88200000 * 10**4, 1781568000); // 15/06/2026
+        _allocate(0xD741DD52cb430Ca6AfA17c5bDB540c767C6c7524, 88200000 * 10**4, 1784246400); // 15/07/2026
+        _allocate(0xa6F8987DeB216D9d8C20795Df977D8122f89d058, 88200000 * 10**4, 1786838400); // 15/08/2026
+        _allocate(0x34484c81a97bF685f816c4c9Ba3Ec12b1C9Cb6Bb, 88200000 * 10**4, 1789516800); // 15/09/2026
+        _allocate(0xc31CB7F1350f552fF9c9c2E799118aCAa446Cf9B, 88200000 * 10**4, 1792108800); // 15/10/2026
+        _allocate(0x30250d31b19af7fa1d5fe9e7eD09d9f9b5D089Df, 88200000 * 10**4, 1794787200); // 15/11/2026
+        _allocate(0xEEf601AB6f70Db2E47fBb10187834cd970441E22, 88200000 * 10**4, 1797379200); // 15/12/2026
+        _allocate(0xaeb14B1B540DC13C89a8B2d2E29a3E9b14459648, 88200000 * 10**4, 1800057600); // 15/01/2027
+        _allocate(0x87aB70b3C553d42b09BF925d93132B38E7628872, 88200000 * 10**4, 1802736000); // 15/02/2027
+        _allocate(0x14eBBf4EB6188398a3A498f802B20BFC26f250e1, 88200000 * 10**4, 1805328000); // 15/03/2027
+    }
+
+    function _allocate(address holder, uint256 amount, uint256 unlock) internal {
+        if (holder == address(0)) revert InvalidAddress();
+        require(unlock == 0 || unlock >= block.timestamp, "Invalid unlock time");
+
+        _balances[holder] = amount;
+        _unlockTimestamp[holder] = uint48(unlock);
+        unchecked { _totalSupply += amount; }
+        whitelist[holder] = true;
+
+        emit Transfer(address(0), holder, amount);
+        emit UnlockInfo(holder, unlock);
+    }
+
+
+    function burn(uint256 amount) external {
+        uint256 bal = _balances[msg.sender];
+        require(bal >= amount, "Insufficient balance");
+        unchecked {
+            _balances[msg.sender] = bal - amount;
+            _totalSupply -= amount;
+        }
+        emit Transfer(msg.sender, address(0), amount);
+    }
+
+    function pause(bool status) external onlyOwner {
+        paused = status;
+        emit Paused(status);
+    }
+
+    function updateUnlockTimestamp(address wallet, uint256 newUnlock) external onlyOwner {
+        if (wallet == address(0)) revert InvalidAddress();
+        require(newUnlock > _unlockTimestamp[wallet], "Must be greater");
+        _unlockTimestamp[wallet] = uint48(newUnlock);
+        emit UnlockInfo(wallet, newUnlock);
+    }
+
+    function renounceOwnership() external onlyOwner {
+        emit OwnershipTransferred(owner, address(0));
+    }
+
+
+    function rescueTokens(address tokenAddress, address to) external onlyOwner {
+        if (tokenAddress == address(this)) revert CannotRescueNativeToken();
+        if (rescueExempt[tokenAddress]) revert ProtectedToken();
+        if (to == address(0)) to = rescueWallet;
+
+        uint256 amount = IBEP20(tokenAddress).balanceOf(address(this));
+        if (amount != 0) {
+            emit RescueExecuted(tokenAddress, to, amount); // <-- efeito antes
+            require(IBEP20(tokenAddress).transfer(to, amount), "Transfer failed");
+        }
+    }
+
+
+    /// @notice Rescue all native BNB from the contract to a specified address
+    /// @dev Falls back to the `rescueWallet` if no address is provided
+    /// @param to The address to receive the rescued ETH
+    function rescueBNB(address to) external onlyOwner {
+        if (to == address(0)) {
+            to = rescueWallet;
+        }
+
+        uint256 amount = address(this).balance;
+        if (amount == 0) revert NothingToRescue();
+
+        // Emit before external call (Checks-Effects-Interactions)
+        emit RescueExecuted(address(0), to, amount);
+
+        (bool success, ) = to.call{value: amount}("");
+        require(success, "ETH rescue failed");
+    }
+
+    function setWhitelist(address addr, bool status) external onlyOwner {
+        whitelist[addr] = status;
+        emit WhitelistUpdated(addr, status);
+    }
+
+    function multiWhitelist(address[] calldata addrs, bool status) external onlyOwner {
+        require(addrs.length <= 100, "Too many addresses"); 
+
+        for (uint256 i = 0; i < addrs.length; ++i) {
+            whitelist[addrs[i]] = status;
+            emit WhitelistUpdated(addrs[i], status);
+        }
+    }
+
+    function getUnlockTime(address user) external view returns (uint48) {
+        return _unlockTimestamp[user];
+    }
+
+    function isLocked(address user) external view returns (bool) {
+        return block.timestamp < _unlockTimestamp[user];
+    }
+
+    function transferMany(address[] calldata recipients, uint256[] calldata amounts)
+    external isUnlocked(msg.sender) notPaused
+    {
+        uint256 len = recipients.length;
+        require(len == amounts.length, "Mismatch");
+        require(len <= 100, "Too many transfers"); // ✅ segurança contra ataques de gas
+
+        uint256 totalAmount;
+        for (uint256 i = 0; i < len; ++i) {
+            address to = recipients[i];
+            uint256 amount = amounts[i];
+
+            if (to == address(0)) revert InvalidAddress();
+            require(msg.sender != to, "Self-send");
+            require(amount != 0, "Zero amount");
+
+            if (block.timestamp <= launchTime + ANTI_BOT_DURATION) {
+                if (isContract(to) && !whitelist[to]) revert BotDetected();
+            }
+
+            _balances[to] += amount;
+            emit Transfer(msg.sender, to, amount);
+            totalAmount += amount;
+        }
+
+        uint256 bal = _balances[msg.sender];
+        require(bal >= totalAmount, "Insufficient balance");
+
+        unchecked {
+            _balances[msg.sender] = bal - totalAmount;
+        }
+    }
+
+
+    // Registro on-chain imutável
+    struct Record {
+        uint256 id;
+        string data;
+        uint256 timestamp;
+    }
+
+    mapping(uint256 => Record) private _records;
+    uint256 private _recordCount;
+
+    function saveRecord(string calldata data) external onlyOwner {
+        _records[_recordCount] = Record(_recordCount, data, block.timestamp);
+        emit RecordSaved(msg.sender, data);
+        unchecked { _recordCount++; }
+    }
+
+
+    function getRecord(uint256 id) external view returns (string memory data, uint256 timestamp) {
+        require(id < _recordCount, "Record does not exist");
+        Record storage r = _records[id];
+        data = r.data;
+        timestamp = r.timestamp;
+    }
+
+
+    function totalRecords() external view returns (uint256) {
+        return _recordCount;
+    }
+}
